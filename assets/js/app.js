@@ -239,7 +239,8 @@ document.addEventListener('DOMContentLoaded', () => {
             portPageModals();
 
             // Execute scripts inside the injected HTML (Vanilla JS limitation workaround)
-            const scripts = mainContent.querySelectorAll('script');
+            const scripts = Array.from(mainContent.querySelectorAll('script'));
+            if (modalRoot) scripts.push(...modalRoot.querySelectorAll('script'));
             scripts.forEach(oldScript => {
                 // Prevent reloading apiClient inside partials if accidentally added
                 if (oldScript.src && (oldScript.src.includes('apiClient') || oldScript.src.includes('supabaseClient'))) return;

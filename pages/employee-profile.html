@@ -194,10 +194,34 @@
 
             <div class="mb-5">
                 <label class="block text-sm font-medium text-slate-700 mb-1">المنشأة التابع لها</label>
-                <select id="emp-company-id" required onchange="loadManagerOptions()"
+                <select id="emp-company-id" required onchange="handleEmployeeCompanyChange()"
                     class="w-full border border-slate-200 rounded-lg px-4 py-2 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary">
                     <option value="">-- اختر المنشأة --</option>
                 </select>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-5 mb-5">
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">الفرع</label>
+                    <select id="emp-branch-id" onchange="handleEmployeeBranchChange()"
+                        class="w-full border border-slate-200 rounded-lg px-4 py-2 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary">
+                        <option value="">-- بدون فرع --</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">القسم</label>
+                    <select id="emp-department-id" onchange="handleEmployeeDepartmentChange()"
+                        class="w-full border border-slate-200 rounded-lg px-4 py-2 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary">
+                        <option value="">-- بدون قسم --</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">المسمى المعرف</label>
+                    <select id="emp-job-position-id" onchange="handleEmployeePositionChange()"
+                        class="w-full border border-slate-200 rounded-lg px-4 py-2 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary">
+                        <option value="">-- بدون مسمى معرف --</option>
+                    </select>
+                </div>
             </div>
 
             <div class="mb-5">
@@ -479,6 +503,7 @@
     var form = document.getElementById('employee-form');
     var employeesData = [];
     var companiesData = [];
+    var employeeOrgData = { branches: [], departments: [], positions: [] };
 
     // Open/Close Modal Functions (Attached to window to prevent scope errors)
     window.openEmployeeModal = async function (isEdit = false, employee = null) {
@@ -514,7 +539,14 @@
             document.getElementById('emp-code').value = employee.emp_code || '';
 
             // Load manager options for this company, excluding the employee being edited
-            await loadManagerOptions(employee.id);
+            await Promise.all([
+                window.loadEmployeeOrgOptions({
+                    branch_id: employee.branch_id || '',
+                    department_id: employee.department_id || '',
+                    job_position_id: employee.job_position_id || ''
+                }),
+                loadManagerOptions(employee.id)
+            ]);
             document.getElementById('emp-manager-id').value = employee.manager_id || '';
 
             document.getElementById('emp-enable-login').checked = false;
@@ -533,6 +565,7 @@
             document.getElementById('emp-email').value = '';
             document.getElementById('emp-phone').value = '';
             document.getElementById('emp-manager-id').innerHTML = '<option value="">-- بدون مدير مباشر --</option>';
+            resetEmployeeOrgOptions();
         }
 
         // Hide salary inputs if user has 'hide_salary' permission
@@ -594,6 +627,109 @@
         } catch (err) {
             console.error('Failed to load manager options:', err);
         }
+    };
+
+    async function fetchOrgList(path) {
+        const headers = {};
+        const token = localStorage.getItem('hr_auth_token');
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const res = await fetch(`${window.API_BASE_URL}${path}`, { headers, cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        return json.data || [];
+    }
+
+    function setSelectOptions(select, rows, placeholder, labelFn) {
+        if (!select) return;
+        select.innerHTML = '';
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = placeholder;
+        select.appendChild(emptyOpt);
+        rows.forEach(row => {
+            const opt = document.createElement('option');
+            opt.value = row.id;
+            opt.textContent = labelFn(row);
+            select.appendChild(opt);
+        });
+    }
+
+    function resetEmployeeOrgOptions() {
+        employeeOrgData = { branches: [], departments: [], positions: [] };
+        setSelectOptions(document.getElementById('emp-branch-id'), [], '-- بدون فرع --', b => b.name);
+        setSelectOptions(document.getElementById('emp-department-id'), [], '-- بدون قسم --', d => d.name);
+        setSelectOptions(document.getElementById('emp-job-position-id'), [], '-- بدون مسمى معرف --', p => p.title);
+    }
+
+    function updateEmployeeDepartmentOptions(preferredValue) {
+        const deptSelect = document.getElementById('emp-department-id');
+        const branchId = document.getElementById('emp-branch-id')?.value || '';
+        const currentValue = preferredValue !== undefined ? preferredValue : (deptSelect?.value || '');
+        const rows = employeeOrgData.departments.filter(d => !branchId || !d.branch_id || d.branch_id === branchId || d.id === currentValue);
+        setSelectOptions(deptSelect, rows, '-- بدون قسم --', d => {
+            const branchLabel = d.branch_name ? ` — ${d.branch_name}` : '';
+            const parentLabel = d.parent_name ? ` / ${d.parent_name}` : '';
+            return `${d.name}${branchLabel}${parentLabel}`;
+        });
+        deptSelect.value = currentValue || '';
+    }
+
+    function updateEmployeePositionOptions(preferredValue) {
+        const posSelect = document.getElementById('emp-job-position-id');
+        const departmentId = document.getElementById('emp-department-id')?.value || '';
+        const currentValue = preferredValue !== undefined ? preferredValue : (posSelect?.value || '');
+        const rows = employeeOrgData.positions.filter(p => !departmentId || !p.department_id || p.department_id === departmentId || p.id === currentValue);
+        setSelectOptions(posSelect, rows, '-- بدون مسمى معرف --', p => {
+            const deptLabel = p.department_name ? ` — ${p.department_name}` : '';
+            const gradeLabel = p.grade ? ` (${p.grade})` : '';
+            return `${p.title}${deptLabel}${gradeLabel}`;
+        });
+        posSelect.value = currentValue || '';
+    }
+
+    window.loadEmployeeOrgOptions = async function (selected = {}) {
+        resetEmployeeOrgOptions();
+        const companyId = document.getElementById('emp-company-id').value;
+        if (!companyId) return;
+
+        try {
+            const query = `company_id=${encodeURIComponent(companyId)}`;
+            const [branches, departments, positions] = await Promise.all([
+                fetchOrgList(`/organization/branches?${query}`),
+                fetchOrgList(`/organization/departments?${query}`),
+                fetchOrgList(`/organization/job-positions?${query}`)
+            ]);
+            employeeOrgData = { branches, departments, positions };
+            const branchSelect = document.getElementById('emp-branch-id');
+            setSelectOptions(branchSelect, branches, '-- بدون فرع --', b => b.code ? `${b.name} (${b.code})` : b.name);
+            branchSelect.value = selected.branch_id || '';
+            updateEmployeeDepartmentOptions(selected.department_id || '');
+            updateEmployeePositionOptions(selected.job_position_id || '');
+        } catch (err) {
+            console.error('Failed to load organization options:', err);
+        }
+    };
+
+    window.handleEmployeeCompanyChange = async function (excludeEmployeeId = null) {
+        await Promise.all([
+            window.loadEmployeeOrgOptions(),
+            loadManagerOptions(typeof excludeEmployeeId === 'string' ? excludeEmployeeId : null)
+        ]);
+    };
+
+    window.handleEmployeeBranchChange = function () {
+        updateEmployeeDepartmentOptions();
+        updateEmployeePositionOptions();
+    };
+
+    window.handleEmployeeDepartmentChange = function () {
+        updateEmployeePositionOptions();
+    };
+
+    window.handleEmployeePositionChange = function () {
+        const posSelect = document.getElementById('emp-job-position-id');
+        const selected = employeeOrgData.positions.find(p => p.id === posSelect.value);
+        if (selected) document.getElementById('emp-position').value = selected.title || '';
     };
 
     // Helper: Badge Color for Status
@@ -691,8 +827,8 @@
                         <div class="text-xs text-slate-500 mt-1"><i class="fa-solid fa-earth-americas text-slate-400 ml-1"></i> ${emp.nationality || '-'}</div>
                     </td>
                     <td class="px-6 py-4 whitespace-nowrap">
-                        <div class="text-sm text-slate-900">${emp.position || '-'}</div>
-                        <div class="text-xs text-slate-500 mt-1">${emp.iqama_profession || '-'}</div>
+                        <div class="text-sm text-slate-900">${emp.job_position_title || emp.position || emp.job_title || '-'}</div>
+                        <div class="text-xs text-slate-500 mt-1">${[emp.department_name, emp.branch_name].filter(Boolean).join(' / ') || emp.iqama_profession || '-'}</div>
                     </td>
                     <td class="px-6 py-4 whitespace-nowrap">
                         <div class="text-sm font-bold text-amber-600">${emp.companies?.name || '-'}</div>
@@ -779,7 +915,7 @@
             setText('view-avatar', fInitial + lInitial);
 
             setText('view-emp-name', (emp.first_name || '') + ' ' + (emp.last_name || ''));
-            setText('view-emp-title', emp.job_title || emp.position || 'موظف');
+            setText('view-emp-title', emp.job_position_title || emp.job_title || emp.position || 'موظف');
             setText('view-emp-iqama', emp.iqama_number || '-');
 
             setHTML('view-status', getStatusBadge(emp.status));
@@ -808,7 +944,7 @@
             setText('view-leave-balance', Math.max(0, availableLeaves).toFixed(1) + ' يوم');
 
             setText('view-join-date', emp.join_date || emp.hire_date || '-');
-            setText('view-company', emp.companies?.name || '-');
+            setText('view-company', [emp.companies?.name, emp.branch_name, emp.department_name].filter(Boolean).join(' / ') || '-');
             setText('view-email', emp.email || '-');
             setText('view-phone', emp.phone || '-');
             setText('view-nationality', emp.nationality || '-');
@@ -987,14 +1123,16 @@
         btn.disabled = true;
 
         const id = document.getElementById('emp-id').value;
+        const selectedJobPosition = employeeOrgData.positions.find(p => p.id === document.getElementById('emp-job-position-id').value);
+        const positionTitle = document.getElementById('emp-position').value || selectedJobPosition?.title || '';
         const payload = {
             first_name: document.getElementById('emp-first-name').value,
             last_name: document.getElementById('emp-last-name').value,
-            job_title: document.getElementById('emp-position').value,
+            job_title: positionTitle,
             join_date: document.getElementById('emp-hire-date').value,
             email: document.getElementById('emp-email').value,
             phone: document.getElementById('emp-phone').value,
-            position: document.getElementById('emp-position').value,
+            position: positionTitle,
             iqama_number: document.getElementById('emp-iqama').value,
             nationality: document.getElementById('emp-nationality').value,
             iqama_profession: document.getElementById('emp-iqama-profession').value,
@@ -1004,6 +1142,9 @@
             hire_date: document.getElementById('emp-hire-date').value,
             status: document.getElementById('emp-status').value,
             company_id: document.getElementById('emp-company-id').value || null,
+            branch_id: document.getElementById('emp-branch-id').value || null,
+            department_id: document.getElementById('emp-department-id').value || null,
+            job_position_id: document.getElementById('emp-job-position-id').value || null,
             manager_id: document.getElementById('emp-manager-id').value || null,
         };
 
