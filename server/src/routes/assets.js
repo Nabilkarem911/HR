@@ -1,10 +1,13 @@
 const express = require('express');
 const { query, queryOne, queryAll } = require('../config/db');
-const { rbacMiddleware } = require('../middleware/rbac');
+const { rbacMiddleware, permMonitor } = require('../middleware/rbac');
 const { paginate } = require('../utils/helpers');
 const { auditLog } = require('../middleware/auditLog');
 
 const router = express.Router();
+
+// Phase 1B: monitor view-permission gaps on GETs (logs only, never blocks)
+router.use(permMonitor('assets'));
 
 function requireCompanyScope(req, res) {
   if (req.user.role !== 'super_admin' && !req.user.company_id) {

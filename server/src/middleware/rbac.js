@@ -2,7 +2,7 @@ const DEFAULT_PERMISSIONS = {
   super_admin: {
     dashboard: { view: true },
     companies: { view: true, add: true, edit: true, delete: true },
-    employees: { view: true, add: true, edit: true, delete: true, hide_salary: false },
+    employees: { view: true, add: true, edit: true, delete: true, hide_salary: false, hide_pii: false },
     attendance: { view: true, add: true, edit: true },
     requests: { view: true, add: true, edit: true },
     payroll: { view: true, add: true, edit: true, hide_net: false },
@@ -18,7 +18,7 @@ const DEFAULT_PERMISSIONS = {
   hr_manager: {
     dashboard: { view: true },
     companies: { view: true, add: true, edit: true, delete: false },
-    employees: { view: true, add: true, edit: true, delete: false, hide_salary: false },
+    employees: { view: true, add: true, edit: true, delete: false, hide_salary: false, hide_pii: false },
     attendance: { view: true, add: true, edit: true },
     requests: { view: true, add: true, edit: true },
     payroll: { view: true, add: true, edit: true, hide_net: false },
@@ -34,7 +34,7 @@ const DEFAULT_PERMISSIONS = {
   branch_manager: {
     dashboard: { view: true },
     companies: { view: true, add: false, edit: false, delete: false },
-    employees: { view: true, add: false, edit: false, delete: false, hide_salary: true },
+    employees: { view: true, add: false, edit: false, delete: false, hide_salary: true, hide_pii: true },
     attendance: { view: true, add: true, edit: true },
     requests: { view: true, add: true, edit: true },
     payroll: { view: true, add: false, edit: false, hide_net: true },
@@ -50,7 +50,7 @@ const DEFAULT_PERMISSIONS = {
   viewer: {
     dashboard: { view: true },
     companies: { view: true, add: false, edit: false, delete: false },
-    employees: { view: true, hide_salary: true },
+    employees: { view: true, hide_salary: true, hide_pii: true },
     attendance: { view: true, add: false, edit: false },
     requests: { view: true, add: false, edit: false },
     payroll: { view: true, add: false, edit: false, hide_net: true },
@@ -66,7 +66,7 @@ const DEFAULT_PERMISSIONS = {
   employee: {
     dashboard: { view: false },
     companies: { view: false, add: false, edit: false, delete: false },
-    employees: { view: false, add: false, edit: false, delete: false, hide_salary: true },
+    employees: { view: false, add: false, edit: false, delete: false, hide_salary: true, hide_pii: true },
     attendance: { view: false, add: false, edit: false },
     requests: { view: true, add: true, edit: false },
     payroll: { view: false, add: false, edit: false, hide_net: true },
@@ -133,10 +133,38 @@ function attachPermissions(req, res, next) {
   next();
 }
 
+// Phase 1B — view-permission monitor.
+// Logs GET/HEAD requests whose user lacks `<module>.view` WITHOUT blocking them,
+// so we can review real demand before enforcing. Set PERM_ENFORCE=1 to switch
+// the same check into hard enforcement (used for isolated-env verification).
+function permMonitor(module) {
+  return async (req, res, next) => {
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      if (!req.user || !req.user.hasPerm) return next();
+      if (req.user.hasPerm(module, 'view')) return next();
+
+      const path = req.originalUrl || req.url;
+      if (process.env.PERM_ENFORCE === '1') {
+        return res.status(403).json({ error: 'Forbidden: insufficient view permission' });
+      }
+      console.log(`[PERM-MONITOR] would-block ${req.method} ${path} user=${req.user.id} role=${req.user.role}`);
+      const { query } = require('../config/db');
+      query(
+        `INSERT INTO permission_monitor_log (user_id, user_role, company_id, module, method, path)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [req.user.id, req.user.role, req.user.company_id || null, module, req.method, path]
+      ).catch(() => {});
+    } catch (_) { /* monitoring must never break requests */ }
+    next();
+  };
+}
+
 module.exports = {
   DEFAULT_PERMISSIONS,
   getEffectivePermissions,
   hasPermission,
   rbacMiddleware,
   attachPermissions,
+  permMonitor,
 };

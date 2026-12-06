@@ -1,12 +1,15 @@
 const express = require('express');
 const { query, queryOne, queryAll } = require('../config/db');
-const { rbacMiddleware } = require('../middleware/rbac');
+const { rbacMiddleware, permMonitor } = require('../middleware/rbac');
 const { auditLog } = require('../middleware/auditLog');
 const { runSchedulerTick, buildCycleLabel, nextDateForDay } = require('../services/scheduler');
 const { sendWhatsAppMessage } = require('../services/wahaClient');
 const { formatDualDate, toISODate } = require('../utils/helpers');
 
 const router = express.Router();
+
+// Phase 1B: monitor view-permission gaps on GETs (logs only, never blocks)
+router.use(permMonitor('invoices'));
 
 // ── Allowed enum values ──
 const VALID_CYCLES = ['monthly', 'quarterly', 'semi_annual', 'annual'];

@@ -103,7 +103,19 @@ function maskSalary(row, shouldHide) {
   return masked;
 }
 
-module.exports = { buildWhereClause, applyCompanyFilter, paginate, maskSalary, sanitizeColumn };
+const PII_FIELDS = ['iqama_number', 'iqama_profession', 'nationality', 'social_insurance_amount'];
+
+function maskPii(row, shouldHide) {
+  if (!shouldHide || !row) return row;
+  const masked = { ...row };
+  for (const f of PII_FIELDS) {
+    if (masked[f] !== undefined) masked[f] = null;
+  }
+  masked._pii_masked = true;
+  return masked;
+}
+
+module.exports = { buildWhereClause, applyCompanyFilter, paginate, maskSalary, maskPii, sanitizeColumn };
 
 // Convert a pg DATE value (local-midnight Date) or string to 'YYYY-MM-DD'.
 // NOTE: toISOString() must NOT be used here — it shifts the day back in UTC+N timezones.

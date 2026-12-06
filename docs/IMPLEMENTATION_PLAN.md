@@ -279,3 +279,43 @@
 - **استعادة فعلية** في قاعدة scratch `hr_backup_verify` داخل المعزول: صفر أخطاء، 22 جدولًا، العدّادات مطابقة للإنتاج (4 شركات / 27 موظف / 14 مستخدم / 3 طلبات) — ثم حُذفت القاعدة المؤقتة والملف
 
 **التوصية:** جاهزة للمراجعة. عند الاعتماد: commit + نشر كدفعة واحدة، ثم 3 أيام استقرار قبل 1B.
+
+---
+
+## سجل تنفيذ المرحلة 1B — مراقبة صلاحيات العرض + إخفاء PII (مكتملة في المعزول، غير منشورة)
+
+**الحالة:** نُفذت واختُبرت في البيئة المعزولة. **لم تُنشر — بانتظار انتهاء فترة استقرار 1A وقرار النشر.**
+
+### التغييرات
+
+| الملف | التغيير |
+| --- | --- |
+| `migrations/016_permission_monitor_log.sql` | **جدول جديد إضافي فقط** (`permission_monitor_log`) — يسجل محاولات GET التي تفتقد صلاحية `view`. تُطبق تلقائيًا عند الإقلاع (idempotent، لا تمس بيانات). |
+| `middleware/rbac.js` | `permMonitor(module)` جديد: على GET/HEAD يتحقق من `hasPerm(module,'view')` — عند الفشل **يسجل فقط** (DB + console) ولا يمنع. `PERM_ENFORCE=1` يحوّله لإنفاذ حقيقي (للاختبار/التفعيل لاحقًا). + إضافة `hide_pii` لكل الأدوار في `DEFAULT_PERMISSIONS` (super_admin/hr_manager=false، الباقي=true). |
+| `utils/helpers.js` | `maskPii(row, shouldHide)` — يُخفي `iqama_number`, `iqama_profession`, `nationality`, `social_insurance_amount`. |
+| `routes/employees.js` | GET القائمة + GET /:id يطبقان `maskPii` بجانب `maskSalary` الموجود. |
+| 11 router (`assets, attendance, companies, compliance, dashboard, employees, invoices, letters, organization, requests, vehicles`) | `router.use(permMonitor('<module>'))` — كلها كانت GETs بلا فحص view. المستثنى: payroll/settings/users/whatsapp (محمية أصلًا بـ rbacMiddleware). |
+
+### نتائج الاختبار المعزول
+
+- **وضع المراقبة**: مستخدم ESS ضرب 8 مسارات بلا صلاحية view → **كلها نجحت (200) وسُجلت كلها** في `permission_monitor_log` — وهذا بالضبط الغرض: قياس الطلب الحقيقي قبل المنع.
+- **وضع الإنفاذ** (`PERM_ENFORCE=1`): نفس الطلبات → **403**، بينما requests/letters (لها view) وsuper_admin → 200.
+- **إخفاء PII**: viewer يرى `iqama=null, nationality=null, _pii_masked=true`؛ hr_manager يرى البيانات كاملة.
+- **انحدار**: smoke-test **21/21** + phase1a-pen-test **26/26** — صفر كسر.
+
+### اكتشافات المراقبة الأولى (مهمة لقرار التفعيل)
+
+سجل المعزول أظهر أن ESS يضرب فعليًا: `attendance`, `companies`, `vehicles`, `assets`, `invoices`, `organization/tree`, `dashboard/kpis`, `employees` — أي **لو فُعّل المنع حرفيًا غدًا ستتعطل صفحات ESS** (لوحة ESS تحتاج kpis واسم الشركة مثلًا). خطة التفعيل:
+
+1. مراجعة `permission_monitor_log` بعد أسبوع-أسبوعين إنتاج → تحديد أي مسارات ESS **يحتاجها فعلًا**
+2. إما منح `view` لهذه الوحدات لدور `employee` (أو إنشاء `view_own` بديل self-scoped)، أو تقليص الواجهة
+3. ثم `PERM_ENFORCE=1` كنشر صغير منفصل
+
+### ملاحظات
+
+- `GET /api/employees` (القائمة) يفرض view **أصلًا** قبل 1B — لذلك سجل المراقبة له يمثل محاولات مرفوضة أصلًا (ضوضاء معروفة ومقبولة).
+- خطابات `letters.js` تقرأ بيانات الموظف من قاعدة البيانات مباشرة — إخفاء PII على API **لا يؤثر على توليد الخطابات** (الاستثناء المطلوب متحقق تلقائيًا).
+- `companies.js /:id/employees` يعيد أعمدة آمنة فقط (لا iqama) — لا حاجة لإخفاء إضافي.
+- `git status`: 14 ملف معدّل/جديد (11 router + rbac + helpers + employees + migration + الخطة). **لم يُعمل commit.**
+
+**التوصية:** لا نشر قبل: (1) انتهاء استقرار 1A، (2) مراجعة سجل المراقبة على الإنتاج، (3) قرار موثق لأي استثناءات ESS.

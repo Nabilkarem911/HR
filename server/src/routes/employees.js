@@ -1,11 +1,14 @@
 const express = require('express');
 const { query, queryOne, queryAll } = require('../config/db');
-const { rbacMiddleware } = require('../middleware/rbac');
-const { maskSalary, paginate } = require('../utils/helpers');
+const { rbacMiddleware, permMonitor } = require('../middleware/rbac');
+const { maskSalary, maskPii, paginate } = require('../utils/helpers');
 const { validateBody } = require('../middleware/validate');
 const { auditLog } = require('../middleware/auditLog');
 
 const router = express.Router();
+
+// Phase 1B: monitor view-permission gaps on GETs (logs only, never blocks)
+router.use(permMonitor('employees'));
 
 // ── Org reference validation: ensure branch/department/position belong to the employee's company ──
 async function validateOrgReferences(companyId, branchId, departmentId, jobPositionId) {
@@ -105,10 +108,11 @@ async function getList(req, res, next) {
     const rows = await queryAll(`${sql} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset]);
 
     const shouldHide = req.user.hasPerm('employees', 'hide_salary');
+    const shouldHidePii = req.user.hasPerm('employees', 'hide_pii');
     const data = rows.map(r => {
       const row = { ...r, companies: { name: r.company_name } };
       delete row.company_name;
-      return maskSalary(row, shouldHide);
+      return maskPii(maskSalary(row, shouldHide), shouldHidePii);
     });
 
     res.json({ data, total: parseInt(countRow?.count || 0), page, limit });
@@ -129,9 +133,10 @@ router.get('/:id', async (req, res, next) => {
     }
 
     const shouldHide = req.user.hasPerm('employees', 'hide_salary');
+    const shouldHidePii = req.user.hasPerm('employees', 'hide_pii');
     const row = { ...emp, companies: { name: emp.company_name } };
     delete row.company_name;
-    res.json({ data: maskSalary(row, shouldHide) });
+    res.json({ data: maskPii(maskSalary(row, shouldHide), shouldHidePii) });
   } catch (err) { next(err); }
 });
 
