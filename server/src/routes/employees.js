@@ -144,27 +144,37 @@ function buildEmpCode(buildingNumber, empNumber) {
 router.post('/', rbacMiddleware('employees', 'add'), validateBody(['first_name', 'last_name']), auditLog('employees'), async (req, res, next) => {
   try {
     const b = req.body;
+    // Company scope: non-super users can only create employees inside their own company
+    if (req.user.role !== 'super_admin') {
+      if (!req.user.company_id) {
+        return res.status(403).json({ error: 'Company scope is required' });
+      }
+      if (b.company_id && b.company_id !== req.user.company_id) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+    }
+    const companyId = req.user.role === 'super_admin' ? (b.company_id || null) : req.user.company_id;
     const { n: empNumber } = await queryOne("SELECT nextval('employees_emp_number_seq') as n");
     let buildingNumber = null;
-    if (b.company_id) {
-      const company = await queryOne('SELECT building_number FROM companies WHERE id = $1 AND deleted_at IS NULL', [b.company_id]);
+    if (companyId) {
+      const company = await queryOne('SELECT building_number FROM companies WHERE id = $1 AND deleted_at IS NULL', [companyId]);
       if (company) buildingNumber = company.building_number;
     }
     const empCode = buildEmpCode(buildingNumber, empNumber);
     const email = b.email && b.email.trim() ? b.email.trim() : null;
 
     // Validate org references belong to the employee's company
-    const orgError = await validateOrgReferences(b.company_id || null, b.branch_id || null, b.department_id || null, b.job_position_id || null);
+    const orgError = await validateOrgReferences(companyId, b.branch_id || null, b.department_id || null, b.job_position_id || null);
     if (orgError) return res.status(400).json({ error: orgError });
 
     // Validate manager reference (self-ref, cross-company, circular chain)
-    const managerError = await validateManagerReference(null, b.manager_id || null, b.company_id || null);
+    const managerError = await validateManagerReference(null, b.manager_id || null, companyId);
     if (managerError) return res.status(400).json({ error: managerError });
 
     const row = await queryOne(
       `INSERT INTO employees (emp_code, emp_number, first_name, last_name, email, phone, position, job_title, basic_salary, contract_salary, social_insurance_amount, hire_date, join_date, status, company_id, iqama_number, nationality, iqama_profession, branch_id, department_id, job_position_id, manager_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *`,
-      [empCode, empNumber, b.first_name, b.last_name, email, b.phone || null, b.position || null, b.job_title || null, b.basic_salary || 0, b.contract_salary || null, b.social_insurance_amount || 0, b.hire_date || null, b.hire_date || null, b.status || 'active', b.company_id || null, b.iqama_number || null, b.nationality || null, b.iqama_profession || null, b.branch_id || null, b.department_id || null, b.job_position_id || null, b.manager_id || null]
+      [empCode, empNumber, b.first_name, b.last_name, email, b.phone || null, b.position || null, b.job_title || null, b.basic_salary || 0, b.contract_salary || null, b.social_insurance_amount || 0, b.hire_date || null, b.hire_date || null, b.status || 'active', companyId, b.iqama_number || null, b.nationality || null, b.iqama_profession || null, b.branch_id || null, b.department_id || null, b.job_position_id || null, b.manager_id || null]
     );
     res.status(201).json({ data: row });
   } catch (err) {
@@ -179,7 +189,22 @@ router.post('/', rbacMiddleware('employees', 'add'), validateBody(['first_name',
 router.put('/:id', rbacMiddleware('employees', 'edit'), auditLog('employees'), async (req, res, next) => {
   try {
     const b = req.body;
-    const columns = ['first_name', 'last_name', 'email', 'phone', 'position', 'job_title', 'basic_salary', 'contract_salary', 'social_insurance_amount', 'hire_date', 'join_date', 'status', 'company_id', 'iqama_number', 'nationality', 'iqama_profession', 'deleted_at', 'branch_id', 'department_id', 'job_position_id', 'manager_id'];
+
+    // Ownership: non-super users may only edit employees of their own company
+    const target = await queryOne('SELECT company_id FROM employees WHERE id = $1 AND deleted_at IS NULL', [req.params.id]);
+    if (!target) return res.status(404).json({ error: 'Employee not found' });
+    if (req.user.role !== 'super_admin') {
+      if (!req.user.company_id || target.company_id !== req.user.company_id) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+      // Company reassignment is a cross-company operation — super_admin only
+      if (b.company_id !== undefined && b.company_id !== target.company_id) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+      delete b.company_id;
+    }
+
+    const columns = ['first_name', 'last_name', 'email', 'phone', 'position', 'job_title', 'basic_salary', 'contract_salary', 'social_insurance_amount', 'hire_date', 'join_date', 'status', 'company_id', 'iqama_number', 'nationality', 'iqama_profession', 'branch_id', 'department_id', 'job_position_id', 'manager_id'];
     const sets = [];
     const params = [];
     let idx = 1;
@@ -260,8 +285,30 @@ router.put('/:id', rbacMiddleware('employees', 'edit'), auditLog('employees'), a
 // ── DELETE /api/employees/:id (soft delete) ──
 router.delete('/:id', rbacMiddleware('employees', 'delete'), auditLog('employees'), async (req, res, next) => {
   try {
+    const target = await queryOne('SELECT company_id, deleted_at FROM employees WHERE id = $1', [req.params.id]);
+    if (!target || target.deleted_at) return res.status(404).json({ error: 'Employee not found' });
+    if (req.user.role !== 'super_admin') {
+      if (!req.user.company_id || target.company_id !== req.user.company_id) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+    }
     await query(`UPDATE employees SET deleted_at = NOW() WHERE id = $1`, [req.params.id]);
     res.json({ message: 'Employee archived' });
+  } catch (err) { next(err); }
+});
+
+// ── POST /api/employees/:id/restore (undo soft delete) ──
+router.post('/:id/restore', rbacMiddleware('employees', 'edit'), auditLog('employees'), async (req, res, next) => {
+  try {
+    const target = await queryOne('SELECT company_id, deleted_at FROM employees WHERE id = $1', [req.params.id]);
+    if (!target || !target.deleted_at) return res.status(404).json({ error: 'Employee not found or not archived' });
+    if (req.user.role !== 'super_admin') {
+      if (!req.user.company_id || target.company_id !== req.user.company_id) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+    }
+    const row = await queryOne('UPDATE employees SET deleted_at = NULL WHERE id = $1 RETURNING *', [req.params.id]);
+    res.json({ data: row });
   } catch (err) { next(err); }
 });
 

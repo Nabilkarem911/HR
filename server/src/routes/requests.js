@@ -55,6 +55,17 @@ router.post('/', rbacMiddleware('requests', 'add'), auditLog('requests'), async 
   try {
     const b = req.body;
     const empId = req.user.employee_profile_id || b.employee_id;
+    // Company scope: the target employee must belong to the requester's company
+    if (req.user.role !== 'super_admin') {
+      if (!req.user.company_id) {
+        return res.status(403).json({ error: 'Company scope is required' });
+      }
+      const emp = await queryOne('SELECT company_id FROM employees WHERE id = $1 AND deleted_at IS NULL', [empId]);
+      if (!emp) return res.status(404).json({ error: 'Employee not found' });
+      if (emp.company_id !== req.user.company_id) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+    }
     const row = await queryOne(
       `INSERT INTO employee_requests (employee_id, request_type, letter_type, start_date, end_date, total_days, amount, reason, status)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending') RETURNING *`,

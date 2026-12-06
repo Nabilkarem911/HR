@@ -4,12 +4,25 @@ const { rbacMiddleware } = require('../middleware/rbac');
 
 const router = express.Router();
 
+// Keys whose values must never be exposed through the API (tokens, secrets, passwords)
+const SENSITIVE_KEY_PATTERN = /(token|secret|password|api_key|private_key)/i;
+
+function maskSettingValue(key, value) {
+  if (value === null || value === undefined) return value;
+  if (SENSITIVE_KEY_PATTERN.test(key)) {
+    return typeof value === 'string' && value.length > 4
+      ? `${value.slice(0, 4)}••••••••`
+      : '••••••••';
+  }
+  return value;
+}
+
 // ── GET /api/settings ──
 router.get('/', rbacMiddleware('users', 'view'), async (req, res, next) => {
   try {
     const rows = await queryAll(`SELECT * FROM system_settings ORDER BY setting_key ASC`);
     const result = {};
-    rows.forEach(r => { result[r.setting_key] = r.setting_value; });
+    rows.forEach(r => { result[r.setting_key] = maskSettingValue(r.setting_key, r.setting_value); });
     res.json({ data: result });
   } catch (err) { next(err); }
 });
@@ -19,7 +32,7 @@ router.get('/:key', rbacMiddleware('users', 'view'), async (req, res, next) => {
   try {
     const row = await queryOne(`SELECT * FROM system_settings WHERE setting_key = $1`, [req.params.key]);
     if (!row) return res.status(404).json({ error: 'Setting not found' });
-    res.json({ data: row });
+    res.json({ data: { ...row, setting_value: maskSettingValue(row.setting_key, row.setting_value) } });
   } catch (err) { next(err); }
 });
 

@@ -20,7 +20,7 @@ router.post('/login', async (req, res, next) => {
       `SELECT * FROM system_users WHERE role = 'employee' AND deleted_at IS NULL AND (email = $1 OR phone = $1)`,
       [identifier]
     );
-    console.log('[auth/login] ESS lookup:', { identifier, found: !!essUser, hasHash: essUser?.password_hash ? true : false, hasPlain: essUser?.plain_password ? true : false });
+    console.log('[auth/login] ESS lookup found:', !!essUser, 'hasHash:', essUser?.password_hash ? true : false);
 
     if (essUser) {
       if (essUser.password_hash) {
@@ -164,8 +164,18 @@ router.post('/logout', (req, res) => {
 });
 
 // ── GET /api/auth/lookup-phone ──
+// Authenticated-only + masked email: prevents unauthenticated user enumeration.
+// (Login itself accepts phone directly, so no legitimate client needs the raw email.)
 router.get('/lookup-phone', async (req, res, next) => {
   try {
+    const { verifyToken } = require('../middleware/auth');
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    const decoded = verifyToken(authHeader.split(' ')[1]);
+    if (!decoded) return res.status(401).json({ error: 'Invalid token' });
+
     const { phone } = req.query;
     if (!phone) return res.status(400).json({ error: 'Phone parameter required' });
 
@@ -174,7 +184,11 @@ router.get('/lookup-phone', async (req, res, next) => {
       [phone]
     );
     if (!user) return res.json({ email: null });
-    res.json({ email: user.email });
+
+    // Mask the local part of the email to limit PII exposure
+    const [local, domain] = (user.email || '').split('@');
+    const masked = domain ? `${(local || '').slice(0, 2)}•••@${domain}` : '•••';
+    res.json({ email: masked });
   } catch (err) {
     next(err);
   }

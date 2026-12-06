@@ -18,7 +18,7 @@ function requireCompanyScope(req, res) {
 
 async function getUserOwnership(userId) {
   return queryOne(
-    `SELECT id, company_id FROM system_users WHERE id = $1`,
+    `SELECT id, company_id, role FROM system_users WHERE id = $1`,
     [userId]
   );
 }
@@ -110,6 +110,9 @@ router.post('/', rbacMiddleware('users', 'add'), validateBody(['email', 'full_na
     const isSuperAdmin = req.user.role === 'super_admin';
     if (!isSuperAdmin) {
       if (!requireCompanyScope(req, res)) return;
+      if (b.role === 'super_admin') {
+        return res.status(403).json({ error: 'Only super_admin can create super_admin users' });
+      }
       if (b.company_id && b.company_id !== req.user.company_id) {
         return res.status(403).json({ error: 'Access denied' });
       }
@@ -134,35 +137,65 @@ router.post('/', rbacMiddleware('users', 'add'), validateBody(['email', 'full_na
 // ── PUT /api/users/:id ──
 router.put('/:id', rbacMiddleware('users', 'edit'), auditLog('users'), async (req, res, next) => {
   try {
-    const b = req.body;
+    const b = req.body || {};
     const isSuperAdmin = req.user.role === 'super_admin';
+    const isOwnUser = req.user.id === req.params.id;
+
+    const targetUser = await getUserOwnership(req.params.id);
+    if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+    // Own account: personal fields stay editable, but role may never actually
+    // change and custom_permissions are never writable via self-edit —
+    // another admin must do it. (The edit form always resends both fields.)
+    if (isOwnUser) {
+      if (b.role !== undefined && b.role !== targetUser.role) {
+        return res.status(403).json({ error: 'Cannot modify your own role' });
+      }
+      delete b.role;
+      delete b.custom_permissions;
+    } else if (!isSuperAdmin && (b.role !== undefined || b.custom_permissions !== undefined)) {
+      return res.status(403).json({ error: 'Only super_admin can modify roles and permissions' });
+    }
+
     if (!isSuperAdmin) {
       if (!requireCompanyScope(req, res)) return;
-      const targetUser = await getUserOwnership(req.params.id);
-      const isOwnUser = req.user.id === req.params.id;
-      if (!targetUser) return res.status(404).json({ error: 'User not found' });
       if (!isOwnUser && (!targetUser.company_id || targetUser.company_id !== req.user.company_id)) {
         return res.status(403).json({ error: 'Access denied' });
       }
-      if (b.company_id && b.company_id !== req.user.company_id) {
+      if (b.company_id !== undefined && b.company_id !== null && b.company_id !== '' && b.company_id !== req.user.company_id) {
         return res.status(403).json({ error: 'Access denied' });
       }
       if (!(await assertEmployeeCompany(b.employee_profile_id, req.user.company_id, res))) return;
     }
 
-    let passwordUpdate = '';
-    let params = [b.email, b.full_name, b.role, isSuperAdmin ? b.company_id || null : req.user.company_id, b.custom_permissions || {}, b.phone || null, b.employee_profile_id || null];
+    // Partial update: only provided fields are written
+    const sets = [];
+    const params = [];
+    let idx = 1;
+    const setIf = (col, val) => { sets.push(`${col} = $${idx++}`); params.push(val); };
+
+    if (b.email !== undefined) setIf('email', b.email);
+    if (b.full_name !== undefined) setIf('full_name', b.full_name);
+    if (b.role !== undefined) setIf('role', b.role);
+    if (b.custom_permissions !== undefined) setIf('custom_permissions', b.custom_permissions || {});
+    if (b.phone !== undefined) setIf('phone', b.phone || null);
+    if (b.employee_profile_id !== undefined) setIf('employee_profile_id', b.employee_profile_id || null);
+    if (isSuperAdmin && b.company_id !== undefined) setIf('company_id', b.company_id || null);
+
     if (b.plain_password) {
-      passwordUpdate = `, plain_password = $8, password_hash = NULL`;
+      sets.push(`plain_password = $${idx++}`, 'password_hash = NULL');
       params.push(b.plain_password);
     } else if (b.password) {
-      const hash = bcrypt.hashSync(b.password, 10);
-      passwordUpdate = `, password_hash = $8, plain_password = NULL`;
-      params.push(hash);
+      sets.push(`password_hash = $${idx++}`, 'plain_password = NULL');
+      params.push(bcrypt.hashSync(b.password, 10));
+    }
+
+    if (sets.length === 0) {
+      return res.status(400).json({ error: 'No fields to update' });
     }
     params.push(req.params.id);
     const row = await queryOne(
-      `UPDATE system_users SET email=$1, full_name=$2, role=$3, company_id=$4, custom_permissions=$5, phone=$6, employee_profile_id=$7${passwordUpdate} WHERE id=$${params.length} RETURNING id, email, full_name, role, company_id, custom_permissions, phone, employee_profile_id`,
+      `UPDATE system_users SET ${sets.join(', ')} WHERE id = $${idx} AND deleted_at IS NULL RETURNING id, email, full_name, role, company_id, custom_permissions, phone, employee_profile_id`,
       params
     );
     if (!row) return res.status(404).json({ error: 'User not found' });
@@ -173,6 +206,9 @@ router.put('/:id', rbacMiddleware('users', 'edit'), auditLog('users'), async (re
 // ── DELETE /api/users/:id ──
 router.delete('/:id', rbacMiddleware('users', 'delete'), auditLog('users'), async (req, res, next) => {
   try {
+    if (req.user.id === req.params.id) {
+      return res.status(403).json({ error: 'Cannot delete your own account' });
+    }
     if (req.user.role === 'super_admin') {
       await query(`UPDATE system_users SET deleted_at = NOW() WHERE id = $1`, [req.params.id]);
       return res.json({ message: 'User archived' });
